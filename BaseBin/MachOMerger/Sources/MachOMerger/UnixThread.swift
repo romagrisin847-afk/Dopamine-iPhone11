@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import Darwin.Mach.thread_status
 import MachO
 
 func emitUnixthread(info: MachOMergeData, relocInfo: RelocInfo, isB: Bool) -> (Int, Data) {

@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import Darwin.Mach.thread_status
 
 func getMagicSymbolVal(_ sym: String) -> (UInt64, Bool)? {
     switch sym {
