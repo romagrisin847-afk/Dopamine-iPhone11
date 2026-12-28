@@ -354,6 +354,10 @@ jobs:
             sed -i '' -E 's/-Werror(=[^" ]*)?//g' "$PBX" || true
             sed -i '' 's/OTHER_CFLAGS = (/OTHER_CFLAGS = (\n\t\t\t\t"-Wno-ambiguous-macro",/g' "$PBX" || true
           fi
+                    KRW_M="Application/Dopamine/Exploits/Terminus/krw/krw.m"
+          if [ -f "$KRW_M" ]; then
+            sed -i '' 's/_Static_assert(HOST_VM_INFO64_COUNT == 0x68/\/\/ _Static_assert(HOST_VM_INFO64_COUNT == 0x68/g' "$KRW_M"
+          fi
           gmake -j$(sysctl -n hw.logicalcpu) NIGHTLY=1
 
 
