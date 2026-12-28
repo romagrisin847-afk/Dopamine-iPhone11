@@ -765,17 +765,14 @@ extern char **environ;
 
 - (BOOL)isPACBypassRequired
 {
-    if (![self isArm64e]) return NO;
-    
-    if (@available(iOS 15.2, *)) {
-        return NO;
+    return NO;
     }
     return YES;
 }
 
 - (BOOL)isPPLBypassRequired
 {
-    return [self isArm64e];
+    return NO;
 }
 
 - (BOOL)isSupported
