@@ -765,6 +765,9 @@ extern char **environ;
 
 - (BOOL)isPACBypassRequired
 {
+	if (@available(iOS 27.0, *)) {
+		return NO;
+	}
 	if (@available(iOS 16.0, *)) {
 		cpu_subtype_t cpuSubType = 0;
 		size_t cpuSubTypeSize = sizeof(cpuSubType);
