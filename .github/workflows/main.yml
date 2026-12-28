@@ -346,7 +346,7 @@ jobs:
           export THEOS="${BASEDIR}/theos"
           export PKG_CONFIG_PATH=/opt/procursus/lib/pkgconfig
           export LDFLAGS="$LDFLAGS -L${IOS_BOOTSTRAP_LIB_DIR} -framework CoreFoundation"
-          export CFLAGS="$CFLAGS -I/opt/procursus/include"
+          export CFLAGS="$CFLAGS -I/opt/procursus/include -Wno-ambiguous-macro"
           export LIBRARY_PATH="$IOS_BOOTSTRAP_LIB_DIR"
           gmake -j$(sysctl -n hw.logicalcpu) NIGHTLY=1
 
