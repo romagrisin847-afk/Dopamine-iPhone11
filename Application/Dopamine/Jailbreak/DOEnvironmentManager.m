@@ -766,8 +766,6 @@ extern char **environ;
 - (BOOL)isPACBypassRequired
 {
     return NO;
-    }
-    return YES;
 }
 
 - (BOOL)isPPLBypassRequired
