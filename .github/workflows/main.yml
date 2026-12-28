@@ -1,0 +1,392 @@
+name: "Dopamine: build and upload"
+
+on:
+  push:
+    branches:
+      - '*'
+    paths-ignore:
+      - ".gitignore"
+  pull_request:
+    branches:
+      - '*'
+    paths-ignore:
+      - ".gitignore"
+  workflow_dispatch:
+  schedule:
+    - cron: '0 0 1 1 *'
+    - cron: '0 0 1 4 *'
+    - cron: '0 0 30 6 *'
+    - cron: '0 0 28 9 *'
+    - cron: '0 0 27 12 *'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-26-intel
+    steps:
+      - name: Select Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Checkout repository
+        uses: actions/checkout@main
+        with:
+          submodules: recursive
+
+      - name: Install Procursus toolchain
+        uses: dhinakg/procursus-action@main
+        with:
+          packages: ldid findutils sed coreutils make libarchive libarchive-dev openssl libssl-dev
+
+      - name: Configure Procursus environment
+        run: |
+          echo "PATH=/opt/procursus/bin:$PATH" >> "$GITHUB_ENV"
+          echo "CPATH=/opt/procursus/include:$CPATH" >> "$GITHUB_ENV"
+          echo "LIBRARY_PATH=/opt/procursus/lib:$LIBRARY_PATH" >> "$GITHUB_ENV"
+          echo "PKG_CONFIG_PATH=/opt/procursus/lib/pkgconfig:$PKG_CONFIG_PATH" >> "$GITHUB_ENV"
+
+      - name: Install Theos and iOS SDK
+        run: |
+          set -x
+          export BASEDIR="$(pwd)"
+          export THEOS="${BASEDIR}/theos"
+          mkdir -p $THEOS
+          curl -fsSL https://raw.githubusercontent.com/theos/theos/master/bin/install-theos >> install-theos.sh
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path("install-theos.sh")
+          lines = path.read_text().splitlines()
+          for i, line in enumerate(lines[:-1]):
+              if line.strip() == "get_theos" and lines[i + 1].strip() == "get_sdks":
+                  indent = lines[i + 1][:len(lines[i + 1]) - len(lines[i + 1].lstrip())]
+                  lines[i + 1:i + 1] = [
+                      indent + 'mkdir -p "${THEOS}/sdks"',
+                      indent + 'touch "${THEOS}/sdks/sdk"',
+                  ]
+                  break
+          path.write_text("\n".join(lines) + "\n")
+          PY
+          bash install-theos.sh
+          mkdir -p "$THEOS/sdks"
+          curl -fL --retry 3 --retry-delay 2 https://github.com/theos/sdks/releases/latest/download/iPhoneOS16.5.sdk.tar.xz -o "$THEOS/sdks/iPhoneOS16.5.sdk.tar.xz"
+          tar -xJf "$THEOS/sdks/iPhoneOS16.5.sdk.tar.xz" -C "$THEOS/sdks"
+          rm "$THEOS/sdks/iPhoneOS16.5.sdk.tar.xz"
+          cd $BASEDIR
+
+      - name: Build trustcache utility
+        run: |
+          set -x
+          git clone https://github.com/CRKatri/trustcache
+          cd trustcache
+          export CFLAGS="$CFLAGS -I/opt/procursus/include"
+          export LDFLAGS="$LDFLAGS -L/opt/procursus/lib -Wl,-rpath,/opt/procursus/lib"
+          gmake -j$(sysctl -n hw.logicalcpu) OPENSSL=1
+          sudo cp trustcache /opt/procursus/bin/
+
+      - name: Set build environment variables
+        run: |
+          set -x
+          T2=$(TZ=UTC-2 date +'%Y%m%d_%H%M%S')
+          TS=$(date -j -f "%Y%m%d_%H%M%S" "${T2}" +%s)
+          SHASH=$(git rev-parse --short HEAD)
+          echo "ctime=${T2}" >> $GITHUB_ENV
+          echo "ctimestamp=${TS}" >> $GITHUB_ENV
+          echo "shorthash=${SHASH}" >> $GITHUB_ENV
+
+      - name: Download bootstrap archives
+        run: |
+          set -x
+          cd Application/Dopamine/Resources
+          ./download_bootstraps.sh
+
+      - name: Extract arm64 iOS libarchive
+        run: |
+          set -euo pipefail
+          DEST="$RUNNER_TEMP/ios-bootstrap"
+          mkdir -p "$DEST"
+          FOUND_DIR=""
+          echo "=== Searching Xcode SDK for libarchive ==="
+          find /Applications/Xcode_*.app -name 'libarchive*.dylib' 2>/dev/null | head -20 || true
+          while IFS= read -r lib; do
+            [ -n "$lib" ] || continue
+            if file "$lib" | grep -q 'arm64'; then
+              echo "Using Xcode SDK libarchive: $lib"
+              file "$lib" || true
+              FOUND_DIR="$(dirname "$lib")"
+              break
+            fi
+          done < <(find /Applications/Xcode_*.app -name 'libarchive*.dylib' -type f 2>/dev/null)
+          if [ -z "$FOUND_DIR" ]; then
+            echo "=== Searching bootstrap archives ==="
+            for BOOTSTRAP in \
+              "$GITHUB_WORKSPACE/Application/Dopamine/Resources/bootstrap_1800.tar.zst" \
+              "$GITHUB_WORKSPACE/Application/Dopamine/Resources/bootstrap_1900.tar.zst"; do
+              [ -f "$BOOTSTRAP" ] || continue
+              echo "--- $BOOTSTRAP ---"
+              zstd -dc "$BOOTSTRAP" | tar -tf - | grep -i 'libarchive' || echo "(no libarchive entries)"
+              MEMBERS="$(zstd -dc "$BOOTSTRAP" | tar -tf - | grep -iE 'libarchive[^/]*$' | grep -v '/$' || true)"
+              if [ -z "$MEMBERS" ]; then continue; fi
+              zstd -dc "$BOOTSTRAP" | tar -xf - -C "$DEST" 'usr/lib/libarchive*' 2>/dev/null || true
+              while IFS= read -r lib; do
+                [ -n "$lib" ] || continue
+                if file "$lib" | grep -q 'arm64'; then
+                  echo "Using iOS libarchive from bootstrap: $lib"
+                  file "$lib" || true
+                  lipo -info "$lib" || true
+                  FOUND_DIR="$(dirname "$lib")"
+                  break
+                fi
+              done < <(find "$DEST" -name 'libarchive*.dylib' -type f 2>/dev/null)
+              if [ -n "$FOUND_DIR" ]; then break; fi
+            done
+          fi
+          if [ -n "$FOUND_DIR" ]; then
+            LIB="$(find "$FOUND_DIR" -type f -name 'libarchive*.dylib' -print -quit)"
+            if [ -z "$LIB" ] || ! lipo -archs "$LIB" | tr ' ' '\n' | grep -qx arm64 || ! lipo -archs "$LIB" | tr ' ' '\n' | grep -qx arm64e; then
+              echo "Found libarchive without both arm64 and arm64e slices; will fetch both Procursus packages"
+              FOUND_DIR=""
+            fi
+          fi
+          if [ -z "$FOUND_DIR" ]; then
+            echo "=== Searching Procursus iOS arm64 and arm64e package indexes ==="
+            LIB_ARM64=""
+            LIB_ARM64E=""
+            LIBARCHIVE_VERSION=""
+            for TARGET_ARCH in arm64 arm64e; do
+              DEB_ARCH="iphoneos-${TARGET_ARCH}"
+              PACKAGE_FOUND=0
+              for SUITE in 1800 1900; do
+                INDEX_FILE="$DEST/Packages-${TARGET_ARCH}"
+                INDEX_FOUND=0
+                for SUFFIX in .xz .gz .bz2 ""; do
+                  INDEX_URL="https://apt.procurs.us/dists/${SUITE}/main/binary-${DEB_ARCH}/Packages${SUFFIX}"
+                  if curl -fsSL "$INDEX_URL" -o "$DEST/Packages-${TARGET_ARCH}${SUFFIX:-plain}"; then
+                    case "$SUFFIX" in
+                      .xz) xz -dc "$DEST/Packages-${TARGET_ARCH}.xz" > "$INDEX_FILE" ;;
+                      .gz) gzip -dc "$DEST/Packages-${TARGET_ARCH}.gz" > "$INDEX_FILE" ;;
+                      .bz2) bzip2 -dc "$DEST/Packages-${TARGET_ARCH}.bz2" > "$INDEX_FILE" ;;
+                      *) cp "$DEST/Packages-${TARGET_ARCH}plain" "$INDEX_FILE" ;;
+                    esac
+                    INDEX_FOUND=1
+                    break
+                  fi
+                done
+                if [ "$INDEX_FOUND" -ne 1 ]; then
+                  echo "No package index found for Procursus suite $SUITE ($DEB_ARCH)"
+                  continue
+                fi
+
+                PACKAGE_RECORD="$(awk -v wanted_arch="$DEB_ARCH" 'BEGIN { RS=""; FS="\n" } {
+                  package = architecture = version = filename = ""
+                  for (i = 1; i <= NF; i++) {
+                    if ($i ~ /^Package: /) { package = $i; sub(/^Package: /, "", package) }
+                    if ($i ~ /^Architecture: /) { architecture = $i; sub(/^Architecture: /, "", architecture) }
+                    if ($i ~ /^Version: /) { version = $i; sub(/^Version: /, "", version) }
+                    if ($i ~ /^Filename: /) { filename = $i; sub(/^Filename: /, "", filename) }
+                  }
+                  if (package == "libarchive13" && architecture == wanted_arch && version != "" && filename != "") {
+                    print version "\t" filename
+                    exit
+                  }
+                }' "$INDEX_FILE")"
+                if [ -z "$PACKAGE_RECORD" ]; then
+                  echo "No libarchive13 package for $DEB_ARCH in Procursus suite $SUITE"
+                  continue
+                fi
+
+                IFS=$'\t' read -r PACKAGE_VERSION PACKAGE_FILENAME <<< "$PACKAGE_RECORD"
+                echo "Found libarchive13 version $PACKAGE_VERSION for $DEB_ARCH in suite $SUITE: $PACKAGE_FILENAME"
+                case "$PACKAGE_FILENAME" in
+                  http://*|https://*) PACKAGE_URL="$PACKAGE_FILENAME" ;;
+                  *) PACKAGE_URL="https://apt.procurs.us/${PACKAGE_FILENAME#/}" ;;
+                esac
+
+                PACKAGE_DIR="$DEST/package-${TARGET_ARCH}"
+                EXTRACT_DIR="$DEST/package-root-${TARGET_ARCH}"
+                rm -rf "$PACKAGE_DIR" "$EXTRACT_DIR"
+                mkdir -p "$PACKAGE_DIR" "$EXTRACT_DIR"
+                curl -fL --retry 3 --retry-delay 2 "$PACKAGE_URL" -o "$PACKAGE_DIR/libarchive13.deb"
+                (cd "$PACKAGE_DIR" && ar -x libarchive13.deb)
+                DATA_ARCHIVE="$(find "$PACKAGE_DIR" -maxdepth 1 -name 'data.tar.*' -print -quit)"
+                if [ -z "$DATA_ARCHIVE" ]; then
+                  echo "No data archive found in $PACKAGE_URL" >&2
+                  exit 1
+                fi
+                case "$DATA_ARCHIVE" in
+                  *.zst) zstd -dc "$DATA_ARCHIVE" | tar -xf - -C "$EXTRACT_DIR" ;;
+                  *.xz) tar -xJf "$DATA_ARCHIVE" -C "$EXTRACT_DIR" ;;
+                  *.gz) tar -xzf "$DATA_ARCHIVE" -C "$EXTRACT_DIR" ;;
+                  *.bz2) tar -xjf "$DATA_ARCHIVE" -C "$EXTRACT_DIR" ;;
+                  *) tar -xf "$DATA_ARCHIVE" -C "$EXTRACT_DIR" ;;
+                esac
+
+                LIB="$(find "$EXTRACT_DIR" -type f -name 'libarchive.*.dylib' -print -quit)"
+                if [ -z "$LIB" ]; then
+                  echo "The Procursus $DEB_ARCH libarchive13 package contained no versioned dylib" >&2
+                  exit 1
+                fi
+                if ! lipo -archs "$LIB" | tr ' ' '\n' | grep -qx "$TARGET_ARCH"; then
+                  echo "Procursus libarchive package is missing $TARGET_ARCH: $LIB" >&2
+                  lipo -info "$LIB" || true
+                  exit 1
+                fi
+                if [ "$TARGET_ARCH" = arm64 ]; then
+                  LIB_ARM64="$LIB"
+                  LIBARCHIVE_VERSION="${PACKAGE_VERSION#*:}"
+                  LIBARCHIVE_VERSION="${LIBARCHIVE_VERSION%%-*}"
+                else
+                  LIB_ARM64E="$LIB"
+                fi
+                PACKAGE_FOUND=1
+                break
+              done
+              if [ "$PACKAGE_FOUND" -ne 1 ]; then
+                if [ "$TARGET_ARCH" != arm64e ] || [ -z "$LIBARCHIVE_VERSION" ]; then
+                  echo "::error::Could not find arm64${TARGET_ARCH#arm64} libarchive13 in Procursus suites 1800 or 1900"
+                  exit 1
+                fi
+
+                echo "No arm64e package index is published; building libarchive $LIBARCHIVE_VERSION for arm64e from source"
+                SOURCE_DIR="$DEST/libarchive-$LIBARCHIVE_VERSION"
+                SOURCE_ARCHIVE="$DEST/libarchive-$LIBARCHIVE_VERSION.tar.xz"
+                ARM64E_PREFIX="$DEST/arm64e-prefix"
+                SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+                IOS_CLANG="$(xcrun --sdk iphoneos --find clang)"
+                curl -fL --retry 3 --retry-delay 2 \
+                  "https://www.libarchive.org/downloads/libarchive-${LIBARCHIVE_VERSION}.tar.xz" \
+                  -o "$SOURCE_ARCHIVE"
+                tar -xJf "$SOURCE_ARCHIVE" -C "$DEST"
+                (
+                  cd "$SOURCE_DIR"
+                  export CC="$IOS_CLANG"
+                  export CPP="$IOS_CLANG -E"
+                  export AR="$(xcrun --sdk iphoneos --find ar)"
+                  export RANLIB="$(xcrun --sdk iphoneos --find ranlib)"
+                  export STRIP="$(xcrun --sdk iphoneos --find strip)"
+                  export NM="$(xcrun --sdk iphoneos --find nm)"
+                  export CFLAGS="-arch arm64e -isysroot $SDK -miphoneos-version-min=15.0"
+                  export LDFLAGS="-arch arm64e -isysroot $SDK -miphoneos-version-min=15.0"
+                  export CPPFLAGS="-arch arm64e -isysroot $SDK -miphoneos-version-min=15.0"
+                  export LIBRARY_PATH="$SDK/usr/lib"
+                  export CPATH=""
+                  export PKG_CONFIG_PATH=""
+                  ./configure \
+                    --build="$(uname -m)-apple-darwin" \
+                    --host=aarch64-apple-darwin \
+                    --prefix="$ARM64E_PREFIX" \
+                    --disable-static \
+                    --enable-shared \
+                    --disable-bsdtar \
+                    --disable-bsdcpio \
+                    --disable-bsdcat \
+                    --disable-bsdunzip \
+                    --without-lzma \
+                    --without-lz4 \
+                    --without-lzo2 \
+                    --without-zstd \
+                    --without-nettle \
+                    --without-openssl \
+                    --without-xml2 \
+                    --without-expat
+                  make -j"$(sysctl -n hw.logicalcpu)"
+                  make install
+                )
+                LIB="$(find "$ARM64E_PREFIX" -type f -name 'libarchive.*.dylib' -print -quit)"
+                if [ -z "$LIB" ] || ! lipo -archs "$LIB" | tr ' ' '\n' | grep -qx arm64e; then
+                  echo "::error::Source-built libarchive does not contain an arm64e slice"
+                  exit 1
+                fi
+                LIB_ARM64E="$LIB"
+              fi
+            done
+
+            UNIVERSAL_DIR="$DEST/universal"
+            mkdir -p "$UNIVERSAL_DIR"
+            lipo -create "$LIB_ARM64" "$LIB_ARM64E" -output "$UNIVERSAL_DIR/libarchive.13.dylib"
+            ln -s libarchive.13.dylib "$UNIVERSAL_DIR/libarchive.dylib"
+            FOUND_DIR="$UNIVERSAL_DIR"
+            echo "Using universal Procursus libarchive: $(lipo -archs "$UNIVERSAL_DIR/libarchive.13.dylib")"
+          fi
+          if [ -n "$FOUND_DIR" ]; then
+            LIB="$(find "$FOUND_DIR" -type f -name 'libarchive*.dylib' -print -quit)"
+            if [ -z "$LIB" ]; then
+              echo "::error::No libarchive dylib found in $FOUND_DIR"
+              exit 1
+            fi
+            ARCHS="$(lipo -archs "$LIB")"
+            for REQUIRED_ARCH in arm64 arm64e; do
+              if ! printf '%s\n' "$ARCHS" | tr ' ' '\n' | grep -qx "$REQUIRED_ARCH"; then
+                echo "::error::libarchive is missing $REQUIRED_ARCH: $ARCHS"
+                exit 1
+              fi
+            done
+            if [ ! -e "$FOUND_DIR/libarchive.dylib" ] && [ ! -L "$FOUND_DIR/libarchive.dylib" ]; then
+              ln -s "$(basename "$LIB")" "$FOUND_DIR/libarchive.dylib"
+            fi
+            VERSIONED_LIB="$(find "$FOUND_DIR" -type f -name 'libarchive.13.dylib' -print -quit)"
+            if [ -z "$VERSIONED_LIB" ]; then
+              echo "::error::Expected versioned libarchive.13.dylib in $FOUND_DIR"
+              exit 1
+            fi
+            install_name_tool -id @loader_path/libarchive.13.dylib "$VERSIONED_LIB"
+            echo "IOS_BOOTSTRAP_LIB_DIR=${FOUND_DIR}" >> "$GITHUB_ENV"
+          else
+            echo "::error::Could not find arm64 iOS libarchive in Xcode, bootstraps, or Procursus package indexes"
+            exit 1
+          fi
+
+      - name: Build Dopamine
+        run: |
+          set -x
+          export BASEDIR="$(pwd)"
+          export THEOS="${BASEDIR}/theos"
+          export PKG_CONFIG_PATH=/opt/procursus/lib/pkgconfig
+          export LDFLAGS="$LDFLAGS -L${IOS_BOOTSTRAP_LIB_DIR} -framework CoreFoundation"
+          export CFLAGS="$CFLAGS -I/opt/procursus/include"
+          export LIBRARY_PATH="$IOS_BOOTSTRAP_LIB_DIR"
+          gmake -j$(sysctl -n hw.logicalcpu) NIGHTLY=1
+
+      - name: Bundle libarchive with Dopamine
+        run: |
+          set -euo pipefail
+          IPA="$GITHUB_WORKSPACE/Application/Dopamine.ipa"
+          STAGE="$RUNNER_TEMP/dopamine-ipa"
+          APP="$STAGE/Payload/Dopamine.app"
+          mkdir -p "$STAGE"
+          unzip -q "$IPA" -d "$STAGE"
+          test -d "$APP"
+          JB="$APP/libjailbreak.dylib"
+          test -f "$JB"
+          cp "$IOS_BOOTSTRAP_LIB_DIR/libarchive.13.dylib" "$APP/libarchive.13.dylib"
+          install_name_tool -id @loader_path/libarchive.13.dylib "$APP/libarchive.13.dylib"
+          while IFS= read -r dependency; do
+            install_name_tool -change "$dependency" \
+              @loader_path/libarchive.13.dylib "$JB"
+          done < <(otool -L "$JB" | awk 'NR > 1 { print $1 }' | grep 'libarchive.*\.dylib$')
+          if ! otool -L "$JB" | grep -Fq '@loader_path/libarchive.13.dylib'; then
+            echo "::error::libjailbreak.dylib does not reference bundled libarchive"
+            otool -L "$JB"
+            exit 1
+          fi
+          for binary in "$JB" "$APP/Dopamine" "$APP/libarchive.13.dylib"; do
+            if otool -L "$binary" | grep -E '/Users/|/opt/procursus/'; then
+              echo "::error::Absolute build-host library path remains in $binary"
+              exit 1
+            fi
+          done
+          ldid -S "$APP/libarchive.13.dylib"
+          ldid -S "$JB"
+          rm "$IPA"
+          (cd "$STAGE" && zip -qry "$IPA" Payload)
+
+      - name: Upload IPA artifact
+        id: dopamine-latest-upload
+        uses: actions/upload-artifact@main
+        with:
+          name: Dopamine
+          path: |
+            ${{ github.workspace }}/Application/Dopamine.ipa
