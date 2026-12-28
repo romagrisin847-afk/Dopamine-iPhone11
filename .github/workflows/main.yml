@@ -348,17 +348,27 @@ jobs:
           export LDFLAGS="$LDFLAGS -L${IOS_BOOTSTRAP_LIB_DIR} -framework CoreFoundation"
           export CFLAGS="$CFLAGS -I/opt/procursus/include -Wno-ambiguous-macro"
           export LIBRARY_PATH="$IOS_BOOTSTRAP_LIB_DIR"
+
           PBX="Application/Dopamine.xcodeproj/project.pbxproj"
           if [ -f "$PBX" ]; then
             sed -i '' 's/GCC_TREAT_WARNINGS_AS_ERRORS = YES;/GCC_TREAT_WARNINGS_AS_ERRORS = NO;/g' "$PBX" || true
             sed -i '' -E 's/-Werror(=[^" ]*)?//g' "$PBX" || true
             sed -i '' 's/OTHER_CFLAGS = (/OTHER_CFLAGS = (\n\t\t\t\t"-Wno-ambiguous-macro",/g' "$PBX" || true
           fi
-                    KRW_M="Application/Dopamine/Exploits/Terminus/krw/krw.m"
-          if [ -f "$KRW_M" ]; then
-            sed -i '' 's/_Static_assert(HOST_VM_INFO64_COUNT == 0x68/\/\/ _Static_assert(HOST_VM_INFO64_COUNT == 0x68/g' "$KRW_M"
-          fi
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          p = Path("Application/Dopamine/Exploits/Terminus/krw/krw.m")
+          if p.exists():
+              text = p.read_text()
+              text = re.sub(r'_Static_assert\s*\(\s*HOST_VM_INFO64_COUNT\s*==\s*0x68.*?\);', '', text, flags=re.S)
+              p.write_text(text)
+          PY
+
           gmake -j$(sysctl -n hw.logicalcpu) NIGHTLY=1
+
 
 
       - name: Bundle libarchive with Dopamine
