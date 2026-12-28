@@ -351,10 +351,11 @@ jobs:
           PBX="Application/Dopamine.xcodeproj/project.pbxproj"
           if [ -f "$PBX" ]; then
             sed -i '' 's/GCC_TREAT_WARNINGS_AS_ERRORS = YES;/GCC_TREAT_WARNINGS_AS_ERRORS = NO;/g' "$PBX" || true
-            sed -i '' 's/-Werror//g' "$PBX" || true
+            sed -i '' -E 's/-Werror(=[^" ]*)?//g' "$PBX" || true
             sed -i '' 's/OTHER_CFLAGS = (/OTHER_CFLAGS = (\n\t\t\t\t"-Wno-ambiguous-macro",/g' "$PBX" || true
           fi
           gmake -j$(sysctl -n hw.logicalcpu) NIGHTLY=1
+
 
       - name: Bundle libarchive with Dopamine
         run: |
