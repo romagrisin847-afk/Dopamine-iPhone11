@@ -765,31 +765,38 @@ extern char **environ;
 
 - (BOOL)isPACBypassRequired
 {
-    return NO;
+	if (@available(iOS 16.0, *)) {
+		cpu_subtype_t cpuSubType = 0;
+		size_t cpuSubTypeSize = sizeof(cpuSubType);
+		sysctlbyname("hw.cpusubtype", &cpuSubType, &cpuSubTypeSize, NULL, 0);
+		if (cpuSubType == CPU_SUBTYPE_ARM64E) {
+			return YES;
+		}
+	}
+	return NO;
 }
 
 - (BOOL)isPPLBypassRequired
 {
-    return NO;
+	cpu_subtype_t cpuSubType = 0;
+	size_t cpuSubTypeSize = sizeof(cpuSubType);
+	sysctlbyname("hw.cpusubtype", &cpuSubType, &cpuSubTypeSize, NULL, 0);
+	if (cpuSubType == CPU_SUBTYPE_ARM64E) {
+		return YES;
+	}
+	return NO;
 }
 
 - (BOOL)isSupported
 {
-    //cpu_subtype_t cpuFamily = 0;
-    //size_t cpuFamilySize = sizeof(cpuFamily);
-    //sysctlbyname("hw.cpufamily", &cpuFamily, &cpuFamilySize, NULL, 0);
-    //if (cpuFamily == CPUFAMILY_ARM_TYPHOON) return false; // A8X is unsupported for now (due to 4k page size)
-    
-    DOExploitManager *exploitManager = [DOExploitManager sharedManager];
-    if ([exploitManager availableExploitsForType:EXPLOIT_TYPE_KERNEL].count) {
-        if (![self isPACBypassRequired] || [exploitManager availableExploitsForType:EXPLOIT_TYPE_PAC].count) {
-            if (![self isPPLBypassRequired] || [exploitManager availableExploitsForType:EXPLOIT_TYPE_PPL].count) {
-                return true;
-            }
-        }
-    }
-    
-    return false;
+	DOExploitManager *exploitManager = [DOExploitManager sharedManager];
+	if ([exploitManager availableExploitsForType:EXPLOIT_TYPE_KERNEL].count) {
+		if ((![self isPACBypassRequired] || [exploitManager availableExploitsForType:EXPLOIT_TYPE_PAC].count) &&
+			(![self isPPLBypassRequired] || [exploitManager availableExploitsForType:EXPLOIT_TYPE_PPL].count)) {
+			return YES;
+		}
+	}
+	return NO;
 }
 
 - (BOOL)deviceSupportsFaceID
