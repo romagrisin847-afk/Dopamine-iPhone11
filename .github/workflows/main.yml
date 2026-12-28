@@ -377,6 +377,7 @@ jobs:
           IPA="$GITHUB_WORKSPACE/Application/Dopamine.ipa"
           STAGE="$RUNNER_TEMP/dopamine-ipa"
           APP="$STAGE/Payload/Dopamine.app"
+          rm -rf "$STAGE"
           mkdir -p "$STAGE"
           unzip -q "$IPA" -d "$STAGE"
           test -d "$APP"
@@ -384,10 +385,12 @@ jobs:
           test -f "$JB"
           cp "$IOS_BOOTSTRAP_LIB_DIR/libarchive.13.dylib" "$APP/libarchive.13.dylib"
           install_name_tool -id @loader_path/libarchive.13.dylib "$APP/libarchive.13.dylib"
+          install_name_tool -id @rpath/libjailbreak.dylib "$JB"
           while IFS= read -r dependency; do
+            [ -n "$dependency" ] || continue
             install_name_tool -change "$dependency" \
               @loader_path/libarchive.13.dylib "$JB"
-          done < <(otool -L "$JB" | awk 'NR > 1 { print $1 }' | grep 'libarchive.*\.dylib$')
+          done < <(otool -L "$JB" | awk '/libarchive.*\.dylib/ { print $1 }' | sort -u)
           if ! otool -L "$JB" | grep -Fq '@loader_path/libarchive.13.dylib'; then
             echo "::error::libjailbreak.dylib does not reference bundled libarchive"
             otool -L "$JB"
@@ -396,6 +399,7 @@ jobs:
           for binary in "$JB" "$APP/Dopamine" "$APP/libarchive.13.dylib"; do
             if otool -L "$binary" | grep -E '/Users/|/opt/procursus/'; then
               echo "::error::Absolute build-host library path remains in $binary"
+              otool -L "$binary"
               exit 1
             fi
           done
