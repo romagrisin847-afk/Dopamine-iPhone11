@@ -381,30 +381,39 @@ jobs:
           mkdir -p "$STAGE"
           unzip -q "$IPA" -d "$STAGE"
           test -d "$APP"
-          JB="$APP/libjailbreak.dylib"
-          test -f "$JB"
+
           cp "$IOS_BOOTSTRAP_LIB_DIR/libarchive.13.dylib" "$APP/libarchive.13.dylib"
           install_name_tool -id @loader_path/libarchive.13.dylib "$APP/libarchive.13.dylib"
-          install_name_tool -id @rpath/libjailbreak.dylib "$JB"
-          while IFS= read -r dependency; do
-            [ -n "$dependency" ] || continue
-            install_name_tool -change "$dependency" \
-              @loader_path/libarchive.13.dylib "$JB"
-          done < <(otool -L "$JB" | awk '/libarchive.*\.dylib/ { print $1 }' | sort -u)
-          if ! otool -L "$JB" | grep -Fq '@loader_path/libarchive.13.dylib'; then
-            echo "::error::libjailbreak.dylib does not reference bundled libarchive"
-            otool -L "$JB"
-            exit 1
-          fi
-          for binary in "$JB" "$APP/Dopamine" "$APP/libarchive.13.dylib"; do
-            if otool -L "$binary" | grep -E '/Users/|/opt/procursus/'; then
-              echo "::error::Absolute build-host library path remains in $binary"
-              otool -L "$binary"
+          ldid -S "$APP/libarchive.13.dylib"
+
+          while IFS= read -r JB; do
+            install_name_tool -id @rpath/libjailbreak.dylib "$JB"
+            while IFS= read -r dependency; do
+              [ -n "$dependency" ] || continue
+              install_name_tool -change "$dependency" \
+                @loader_path/libarchive.13.dylib "$JB"
+            done < <(otool -L "$JB" | awk '/libarchive.*\.dylib/ { print $1 }' | sort -u)
+
+            if ! otool -L "$JB" | grep -Fq '@loader_path/libarchive.13.dylib'; then
+              echo "::error::$JB does not reference bundled libarchive"
+              otool -L "$JB"
               exit 1
             fi
-          done
-          ldid -S "$APP/libarchive.13.dylib"
-          ldid -S "$JB"
+
+            if otool -L "$JB" | grep -v ':$' | grep -E '/Users/|/opt/procursus/'; then
+              echo "::error::Absolute build-host library path remains in $JB"
+              otool -L "$JB"
+              exit 1
+            fi
+            ldid -S "$JB"
+          done < <(find "$APP" -name "libjailbreak.dylib" -type f)
+
+          if otool -L "$APP/Dopamine" | grep -v ':$' | grep -E '/Users/|/opt/procursus/'; then
+            echo "::error::Absolute build-host library path remains in $APP/Dopamine"
+            otool -L "$APP/Dopamine"
+            exit 1
+          fi
+
           rm "$IPA"
           (cd "$STAGE" && zip -qry "$IPA" Payload)
 
