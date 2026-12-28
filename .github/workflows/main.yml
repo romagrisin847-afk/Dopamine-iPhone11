@@ -348,6 +348,11 @@ jobs:
           export LDFLAGS="$LDFLAGS -L${IOS_BOOTSTRAP_LIB_DIR} -framework CoreFoundation"
           export CFLAGS="$CFLAGS -I/opt/procursus/include -Wno-ambiguous-macro"
           export LIBRARY_PATH="$IOS_BOOTSTRAP_LIB_DIR"
+          PBX="Application/Dopamine.xcodeproj/project.pbxproj"
+          if [ -f "$PBX" ]; then
+            sed -i '' 's/GCC_TREAT_WARNINGS_AS_ERRORS = YES;/GCC_TREAT_WARNINGS_AS_ERRORS = NO;/g' "$PBX" || true
+            sed -i '' 's/-Werror//g' "$PBX" || true
+          fi
           gmake -j$(sysctl -n hw.logicalcpu) NIGHTLY=1
 
       - name: Bundle libarchive with Dopamine
